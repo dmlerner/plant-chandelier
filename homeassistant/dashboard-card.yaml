@@ -1,0 +1,28 @@
+# Lovelace card for the plant chandelier. Paste into a dashboard (raw config
+# editor) once the ESPHome device is adopted. Entity ids follow from
+# friendly_name "Plant Chandelier" in esphome/plant-chandelier.yaml.
+type: vertical-stack
+cards:
+  - type: tile
+    entity: light.plant_chandelier
+    features:
+      - type: light-brightness
+      - type: light-color-temp
+  - type: entities
+    title: Plant schedule
+    state_color: true
+    entities:
+      - entity: switch.plant_chandelier_plant_schedule
+      - entity: sensor.plant_chandelier_photoperiod
+      - type: section
+        label: Day
+      - entity: time.plant_chandelier_sunrise_start
+      - entity: number.plant_chandelier_sunrise_fade
+      - entity: number.plant_chandelier_day_brightness
+      - entity: number.plant_chandelier_day_colour_temperature
+      - type: section
+        label: Evening
+      - entity: time.plant_chandelier_evening_start
+      - entity: number.plant_chandelier_evening_brightness
+      - entity: number.plant_chandelier_evening_colour_temperature
+      - entity: time.plant_chandelier_lights_off

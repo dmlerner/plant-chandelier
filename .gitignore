@@ -1,0 +1,7 @@
+.venv/
+esphome/secrets.yaml
+esphome/.esphome/
+__pycache__/
+images/drafts/
+
+.github-share-export

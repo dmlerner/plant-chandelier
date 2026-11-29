@@ -1,0 +1,256 @@
+# Plant chandelier: two-channel (2700 K + 5000 K) high-CRI LED halo.
+#
+# Design notes (full rationale in docs/DESIGN.md, "Dimming"):
+# - PWM at 9765 Hz. On the ESP32-C3 the LEDC timer runs from the 80 MHz APB clock,
+#   so 80e6 / 2^13 = 9765 Hz is the highest frequency with 13-bit resolution
+#   (8192 steps). That is >3x the IEEE 1789 "no observable effect" threshold
+#   (3 kHz: no flicker or stroboscopic effect at any modulation depth) while
+#   keeping the shortest pulse at ~12 ns x 8 = 100 ns, which the MOSFETs can
+#   actually reproduce. 19531 Hz would drop to 12 bits and the bottom 1% gets
+#   steppy. If a phone camera ever shows banding at very fast shutter speeds,
+#   try 19531Hz (12-bit) and compare the low end.
+# - gamma_correct 2.2: the brightness slider is roughly perceptually linear.
+# - min_power on each output: the bottom of the slider maps to the faintest
+#   level that is still visibly lit instead of a dead zone.
+# - constant_brightness false: at mid colour temperature both channels can run
+#   at 100%, which is the maximum light for the plants.
+# - The plant photoperiod runs ON THE DEVICE (interval below), so the plants
+#   still get their day if Home Assistant or Wi-Fi is down. Times and levels
+#   are entities you can change from HA. A manual change sticks until the next
+#   phase boundary (sunrise / evening / off).
+
+substitutions:
+  name: plant-chandelier
+  friendly_name: Plant Chandelier
+  # QuinLED An-Penta-Mini (ESP32-C3), per quinled.info pinout guide:
+  #   L1 = GPIO5 (wire the 5000 K strip here), L2 = GPIO4 (2700 K strip).
+  # An-Penta-Plus (classic ESP32) instead: L1 = GPIO33, L2 = GPIO32, board esp32dev.
+  pin_warm: GPIO4
+  pin_cool: GPIO5
+  pwm_freq: 9765Hz
+  min_power: "0.0015"   # tune by eye; see docs/DESIGN.md "Commissioning"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  project:
+    name: you.plant_chandelier
+    version: "1.0"
+  platformio_options:
+    board_build.flash_mode: dio   # per QuinLED's An-Penta-Mini example
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret plant_chandelier_api_key
+
+ota:
+  - platform: esphome
+    password: !secret plant_chandelier_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Plant Chandelier Fallback"
+    password: !secret plant_chandelier_ap_password
+
+captive_portal:
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: America/Los_Angeles
+
+output:
+  - platform: ledc
+    id: out_warm
+    pin: ${pin_warm}
+    frequency: ${pwm_freq}
+    min_power: ${min_power}
+    zero_means_zero: true
+  - platform: ledc
+    id: out_cool
+    pin: ${pin_cool}
+    frequency: ${pwm_freq}
+    min_power: ${min_power}
+    zero_means_zero: true
+
+light:
+  - platform: cwww
+    id: halo
+    name: None            # entity is light.plant_chandelier
+    warm_white: out_warm
+    cold_white: out_cool
+    warm_white_color_temperature: 2700 K
+    cold_white_color_temperature: 5000 K
+    constant_brightness: false
+    gamma_correct: 2.2
+    default_transition_length: 1.5s
+    restore_mode: RESTORE_DEFAULT_OFF
+
+globals:
+  # Phase last applied by the scheduler: -1 none, 0 night, 1 day, 2 evening.
+  - id: applied_phase
+    type: int
+    restore_value: false
+    initial_value: "-1"
+
+switch:
+  - platform: template
+    id: schedule_on
+    name: "Plant schedule"
+    icon: mdi:sprout
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - lambda: id(applied_phase) = -1;   # re-apply the current phase now
+
+datetime:
+  - platform: template
+    id: t_sunrise
+    name: "Sunrise start"
+    type: time
+    optimistic: true
+    restore_value: true
+    initial_value: "07:00:00"
+  - platform: template
+    id: t_evening
+    name: "Evening start"
+    type: time
+    optimistic: true
+    restore_value: true
+    initial_value: "20:00:00"
+  - platform: template
+    id: t_off
+    name: "Lights off"
+    type: time
+    optimistic: true
+    restore_value: true
+    initial_value: "23:00:00"
+
+number:
+  - platform: template
+    id: day_level
+    name: "Day brightness"
+    icon: mdi:white-balance-sunny
+    unit_of_measurement: "%"
+    min_value: 5
+    max_value: 100
+    step: 1
+    initial_value: 100
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: day_kelvin
+    name: "Day colour temperature"
+    unit_of_measurement: K
+    min_value: 2700
+    max_value: 5000
+    step: 100
+    # ~3500 K = both channels at 100% = most light for the plants
+    initial_value: 3500
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: evening_level
+    name: "Evening brightness"
+    icon: mdi:weather-night
+    unit_of_measurement: "%"
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 35
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: evening_kelvin
+    name: "Evening colour temperature"
+    unit_of_measurement: K
+    min_value: 2700
+    max_value: 5000
+    step: 100
+    initial_value: 2700
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: sunrise_minutes
+    name: "Sunrise fade"
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 120
+    step: 5
+    initial_value: 30
+    optimistic: true
+    restore_value: true
+
+sensor:
+  # Hours of schedule light per day, for checking the photoperiod at a glance.
+  - platform: template
+    name: "Photoperiod"
+    unit_of_measurement: h
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      auto mins = [](int h, int m) { return h * 60 + m; };
+      int on = mins(id(t_sunrise).hour, id(t_sunrise).minute);
+      int off = mins(id(t_off).hour, id(t_off).minute);
+      int span = off - on;
+      if (span < 0) span += 24 * 60;
+      return span / 60.0f;
+  - platform: wifi_signal
+    name: "WiFi signal"
+    update_interval: 5min
+    entity_category: diagnostic
+
+interval:
+  - interval: 20s
+    then:
+      - lambda: |-
+          if (!id(schedule_on).state) return;
+          auto now = id(sntp_time).now();
+          if (!now.is_valid()) return;
+
+          auto mins = [](int h, int m) { return h * 60 + m; };
+          const int t = mins(now.hour, now.minute);
+          const int sunrise = mins(id(t_sunrise).hour, id(t_sunrise).minute);
+          const int evening = mins(id(t_evening).hour, id(t_evening).minute);
+          const int off = mins(id(t_off).hour, id(t_off).minute);
+          // true if t is in [a, b) on a 24 h clock (handles wrap past midnight)
+          auto in = [](int t, int a, int b) { return a <= b ? (t >= a && t < b) : (t >= a || t < b); };
+
+          int phase = 0;
+          if (in(t, sunrise, evening)) phase = 1;
+          else if (in(t, evening, off)) phase = 2;
+          if (phase == id(applied_phase)) return;   // leave manual tweaks alone
+
+          // Booting or re-enabling mid-phase: settle quickly instead of a long fade.
+          const bool catch_up = id(applied_phase) == -1;
+          id(applied_phase) = phase;
+
+          if (phase == 0) {
+            auto call = id(halo).turn_off();
+            call.set_transition_length(catch_up ? 2000 : 15 * 60 * 1000);
+            call.perform();
+            ESP_LOGI("schedule", "night: off");
+            return;
+          }
+          const float level = (phase == 1 ? id(day_level).state : id(evening_level).state) / 100.0f;
+          const float kelvin = phase == 1 ? id(day_kelvin).state : id(evening_kelvin).state;
+          uint32_t fade_ms = phase == 1 ? (uint32_t) (id(sunrise_minutes).state * 60 * 1000) : 20 * 60 * 1000;
+          if (catch_up) fade_ms = 2000;
+
+          auto call = id(halo).turn_on();
+          call.set_brightness(level);
+          call.set_color_temperature(1e6f / kelvin);   // mireds
+          call.set_transition_length(fade_ms);
+          call.perform();
+          ESP_LOGI("schedule", "phase %d: %.0f%% at %.0f K over %u s", phase, level * 100, kelvin,
+                   (unsigned) (fade_ms / 1000));
